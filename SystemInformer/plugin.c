@@ -83,9 +83,7 @@ static CONST PH_STRINGREF DefaultPluginName[] =
     PH_STRINGREF_INIT(L"ExtendedTools.dll"),
     PH_STRINGREF_INIT(L"HardwareDevices.dll"),
     PH_STRINGREF_INIT(L"NetworkTools.dll"),
-    PH_STRINGREF_INIT(L"OnlineChecks.dll"),
     PH_STRINGREF_INIT(L"ToolStatus.dll"),
-    PH_STRINGREF_INIT(L"Updater.dll"),
     PH_STRINGREF_INIT(L"UserNotes.dll"),
     PH_STRINGREF_INIT(L"WindowExplorer.dll"),
 };
@@ -133,8 +131,17 @@ BOOLEAN PhIsPluginDisabled(
     _In_ PCPH_STRINGREF BaseName
     )
 {
+    static CONST PH_STRINGREF blockedOnlineChecks = PH_STRINGREF_INIT(L"OnlineChecks.dll");
+    static CONST PH_STRINGREF blockedUpdater = PH_STRINGREF_INIT(L"Updater.dll");
     BOOLEAN found;
     PPH_STRING disabled;
+
+    // Hard-block telemetry/external-upload plugins even if leftover DLLs exist in plugins\.
+    if (PhEqualStringRef(BaseName, &blockedOnlineChecks, TRUE) ||
+        PhEqualStringRef(BaseName, &blockedUpdater, TRUE))
+    {
+        return TRUE;
+    }
 
     disabled = PhGetStringSetting(SETTING_DISABLED_PLUGINS);
     found = PhpLocateDisabledPlugin(disabled, BaseName, NULL);

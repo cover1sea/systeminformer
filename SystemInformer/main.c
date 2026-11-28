@@ -1610,26 +1610,8 @@ VOID PhInitializeAppSettings(
         PhSetIntegerSetting(SETTING_SAMPLE_COUNT, sampleCount);
     }
 
-    {
-        PPH_STRING clientId = PhGetStringSetting(SETTING_CLIENT_ID);
-        if (PhIsNullOrEmptyString(clientId))
-        {
-            static const PH_STRINGREF trimSet = PH_STRINGREF_INIT(L"{}");
-            GUID guid;
-            PH_STRINGREF trimmed;
-
-            PhGenerateGuid(&guid);
-            PhMoveReference(&clientId, PhFormatGuid(&guid));
-
-            trimmed = clientId->sr;
-            PhTrimStringRef(&trimmed, &trimSet, 0);
-            PhLowerStringRef(&trimmed);
-
-            PhSetStringSetting2(SETTING_CLIENT_ID, &trimmed);
-        }
-
-        PhClearReference(&clientId);
-    }
+    // Telemetry/client tracking disabled: never generate or persist a ClientId UUID.
+    PhSetStringSetting(SETTING_CLIENT_ID, L"");
 
     if (PhStartupParameters.UpdateChannel != PhInvalidChannel)
     {
