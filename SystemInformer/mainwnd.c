@@ -26,6 +26,7 @@
 #include <phsettings.h>
 
 #include <actions.h>
+#include <apptab.h>
 #include <colsetmgr.h>
 #include <memsrch.h>
 #include <netlist.h>
@@ -693,6 +694,20 @@ VOID PhMwpInitializeControls(
         &treelistCreateParams
         );
 
+    PhMwpAppTreeNewHandle = PhCreateWindow(
+        MAKEINTATOM(PhTreeWindowAtom),
+        NULL,
+        WS_CHILD | WS_CLIPSIBLINGS | TN_STYLE_ICONS | TN_STYLE_DOUBLE_BUFFERED | thinRows | treelistBorder | treelistCustomColors,
+        x,
+        y,
+        width,
+        height,
+        WindowHandle,
+        NULL,
+        NULL,
+        &treelistCreateParams
+        );
+
     PageList = PhCreateList(10);
 
     PhMwpCreateInternalPage(L"Processes", 0, PhMwpProcessesPageCallback);
@@ -706,6 +721,10 @@ VOID PhMwpInitializeControls(
     PhMwpCreateInternalPage(L"Network", 0, PhMwpNetworkPageCallback);
     PhNetworkTreeListInitialization();
     PhInitializeNetworkTreeList(PhMwpNetworkTreeNewHandle);
+
+    PhMwpCreateInternalPage(L"Apps", 0, PhMwpAppsPageCallback);
+    PhAppTreeListInitialization();
+    PhInitializeAppTreeList(PhMwpAppTreeNewHandle);
 
     CurrentPage = PageList->Items[0];
 }
@@ -1426,12 +1445,18 @@ VOID PhMwpOnCommand(
         break;
     case ID_VIEW_COLLAPSEALL:
         {
-            PhExpandAllProcessNodes(FALSE);
+            if (CurrentPage == PhMwpAppsPage)
+                PhExpandAllAppGroupNodes(FALSE);
+            else
+                PhExpandAllProcessNodes(FALSE);
         }
         break;
     case ID_VIEW_EXPANDALL:
         {
-            PhExpandAllProcessNodes(TRUE);
+            if (CurrentPage == PhMwpAppsPage)
+                PhExpandAllAppGroupNodes(TRUE);
+            else
+                PhExpandAllProcessNodes(TRUE);
         }
         break;
     case ID_VIEW_HIDEPROCESSESFROMOTHERUSERS:

@@ -745,6 +745,8 @@ EXT ULONG PhCsProcessMonitorCacheLimit;
 #define SETTING_PROCESS_MONITOR_WINDOW_SIZE                         L"ProcessMonitorWindowSize"
 #define SETTING_PROCESS_MONITOR_CATEGORY_FILTER                     L"ProcessMonitorCategoryFilter"
 #define SETTING_PROCESS_MONITOR_NODE_LIMIT                          L"ProcessMonitorNodeLimit"
+#define SETTING_APP_TREE_LIST_COLUMNS                               L"AppTreeListColumns"
+#define SETTING_APP_TREE_LIST_SORT                                  L"AppTreeListSort"
 // end_phapppub
 
 EXTERN_C_END

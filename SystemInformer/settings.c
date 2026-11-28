@@ -263,6 +263,8 @@ VOID PhAddDefaultSettings(
     PhpAddStringSetting(SETTING_PROCESS_TREE_COLUMN_SET_CONFIG, L"");
     PhpAddStringSetting(SETTING_PROCESS_TREE_LIST_COLUMNS, L"");
     PhpAddStringSetting(SETTING_PROCESS_TREE_LIST_SORT, L"0,0"); // 0, NoSortOrder
+    PhpAddStringSetting(SETTING_APP_TREE_LIST_COLUMNS, L"");
+    PhpAddStringSetting(SETTING_APP_TREE_LIST_SORT, L"2,2"); // PHAPPLC_PRIVATEWS, DescendingSortOrder
     PhpAddIntegerSetting(SETTING_PROCESS_TREE_LIST_NAME_DEFAULT, L"1");
     PhpAddStringSetting(SETTING_PROC_PROP_PAGE, L"General");
     PhpAddIntegerPairSetting(SETTING_PROC_PROP_POSITION, L"200,200");

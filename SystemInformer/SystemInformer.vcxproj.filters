@@ -36,6 +36,9 @@
     <ClCompile Include="appsup.c">
       <Filter>System Informer</Filter>
     </ClCompile>
+    <ClCompile Include="apptab.c">
+      <Filter>System Informer</Filter>
+    </ClCompile>
     <ClCompile Include="chcol.c">
       <Filter>System Informer</Filter>
     </ClCompile>
@@ -507,6 +510,9 @@
       <Filter>Headers</Filter>
     </ClInclude>
     <ClInclude Include="include\appsup.h">
+      <Filter>Headers</Filter>
+    </ClInclude>
+    <ClInclude Include="include\apptab.h">
       <Filter>Headers</Filter>
     </ClInclude>
     <ClInclude Include="include\mainwnd.h">

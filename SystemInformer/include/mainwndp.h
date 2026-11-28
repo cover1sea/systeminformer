@@ -720,6 +720,21 @@ VOID PhMwpOnNetworkItemsUpdated(
     );
 
 //
+// Apps
+//
+
+extern PPH_MAIN_TAB_PAGE PhMwpAppsPage;
+extern HWND PhMwpAppTreeNewHandle;
+
+_Function_class_(PH_MAIN_TAB_PAGE_CALLBACK)
+BOOLEAN PhMwpAppsPageCallback(
+    _In_ PPH_MAIN_TAB_PAGE Page,
+    _In_ PH_MAIN_TAB_PAGE_MESSAGE Message,
+    _In_opt_ PVOID Parameter1,
+    _In_opt_ PVOID Parameter2
+    );
+
+//
 // Devices
 //
 

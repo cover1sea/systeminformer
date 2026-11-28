@@ -19,6 +19,7 @@
 #include <phsettings.h>
 
 #include <actions.h>
+#include <apptab.h>
 #include <colsetmgr.h>
 #include <phplug.h>
 #include <procprp.h>
@@ -1441,6 +1442,7 @@ VOID PhMwpOnProcessesUpdated(
     // The modified notification is only sent for special cases.
     // We have to invalidate the text on each update.
     PhTickProcessNodes();
+    PhOnAppsProcessesUpdated();
 
     if (count != 0)
     {

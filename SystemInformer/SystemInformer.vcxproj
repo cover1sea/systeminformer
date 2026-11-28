@@ -234,6 +234,7 @@
         <ClCompile Include="affinity.c" />
         <ClCompile Include="anawait.c" />
         <ClCompile Include="appsup.c" />
+        <ClCompile Include="apptab.c" />
         <ClCompile Include="chcol.c" />
         <ClCompile Include="chdlg.c" />
         <ClCompile Include="envdlg.c" />
@@ -349,6 +350,7 @@
     <ItemGroup>
         <ClInclude Include="include\actions.h" />
         <ClInclude Include="include\appsup.h" />
+        <ClInclude Include="include\apptab.h" />
         <ClInclude Include="include\colmgr.h" />
         <ClInclude Include="include\colsetmgr.h" />
         <ClInclude Include="include\devprv.h" />
