@@ -73,6 +73,11 @@ static PPH_STRING CachedWindowsDirPrefix = NULL;
 static PFN_DWM_GET_WINDOW_ATTRIBUTE CachedDwmGetWindowAttribute = NULL;
 static BOOLEAN DwmLookupDone = FALSE;
 
+static ULONG AppTreeColumnHeaderCacheLength = 0;
+static PVOID AppTreeColumnHeaderCache = NULL;
+static ULONG AppTreeColumnHeaderTextCacheLength = 0;
+static PVOID AppTreeColumnHeaderTextCache = NULL;
+
 static CONST PH_STRINGREF CategoryTitles[PhAppCategoryMaximum] =
 {
     PH_STRINGREF_INIT(L"Apps"),
@@ -815,6 +820,28 @@ VOID PhAppTreeListInitialization(
     }
 }
 
+static VOID PhpInitializeAppTreeColumnHeaderCache(
+    VOID
+    )
+{
+    PH_TREENEW_SET_HEADER_CACHE headerCache;
+    ULONG columnCount = TreeNew_GetColumnCount(AppTreeListHandle);
+
+    if (columnCount == 0 || AppTreeColumnHeaderCache)
+        return;
+
+    AppTreeColumnHeaderCacheLength = columnCount * sizeof(PH_STRINGREF);
+    AppTreeColumnHeaderCache = PhAllocateZero(AppTreeColumnHeaderCacheLength);
+
+    AppTreeColumnHeaderTextCacheLength = columnCount * (PH_TREENEW_HEADER_TEXT_SIZE_MAX * sizeof(WCHAR));
+    AppTreeColumnHeaderTextCache = PhAllocateZero(AppTreeColumnHeaderTextCacheLength);
+
+    headerCache.HeaderTreeColumnMax = columnCount;
+    headerCache.HeaderTreeColumnStringCache = AppTreeColumnHeaderCache;
+    headerCache.HeaderTreeColumnTextCache = AppTreeColumnHeaderTextCache;
+    TreeNew_SetColumnTextCache(AppTreeListHandle, &headerCache);
+}
+
 VOID PhInitializeAppTreeList(
     _In_ HWND WindowHandle
     )
@@ -827,18 +854,19 @@ VOID PhInitializeAppTreeList(
     TreeNew_SetImageList(WindowHandle, PhProcessSmallImageList);
 
     // Default columns: Name, Procs/PID, Private WS (physical RAM), Working set, Private bytes, CPU, I/O, File/Cmd
-    PhAddTreeNewColumn(WindowHandle, PHAPPLC_NAME, TRUE, L"Name", 260, PH_ALIGN_LEFT, 0, 0);
-    PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_COUNT, TRUE, L"Procs / PID", 70, PH_ALIGN_RIGHT, 1, DT_RIGHT, TRUE);
-    PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_PRIVATEWS, TRUE, L"Private WS", 90, PH_ALIGN_RIGHT, 2, DT_RIGHT, TRUE);
-    PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_WORKINGSET, TRUE, L"Working set", 90, PH_ALIGN_RIGHT, 3, DT_RIGHT, TRUE);
-    PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_PRIVATEBYTES, TRUE, L"Private bytes", 90, PH_ALIGN_RIGHT, 4, DT_RIGHT, TRUE);
-    PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_CPU, TRUE, L"CPU", 55, PH_ALIGN_RIGHT, 5, DT_RIGHT, TRUE);
-    PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_IOTOTALRATE, TRUE, L"I/O total rate", 85, PH_ALIGN_RIGHT, 6, DT_RIGHT, TRUE);
+    PhAddTreeNewColumn(WindowHandle, PHAPPLC_NAME, TRUE, L"Name", 240, PH_ALIGN_LEFT, 0, 0);
+    PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_COUNT, TRUE, L"Procs / PID", 75, PH_ALIGN_RIGHT, 1, DT_RIGHT, TRUE);
+    PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_PRIVATEWS, TRUE, L"Private WS", 130, PH_ALIGN_RIGHT, 2, DT_RIGHT, TRUE);
+    PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_WORKINGSET, TRUE, L"Working set", 150, PH_ALIGN_RIGHT, 3, DT_RIGHT, TRUE);
+    PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_PRIVATEBYTES, TRUE, L"Private bytes", 150, PH_ALIGN_RIGHT, 4, DT_RIGHT, TRUE);
+    PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_CPU, TRUE, L"CPU", 70, PH_ALIGN_RIGHT, 5, DT_RIGHT, TRUE);
+    PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_IOTOTALRATE, TRUE, L"I/O total rate", 95, PH_ALIGN_RIGHT, 6, DT_RIGHT, TRUE);
     PhAddTreeNewColumn(WindowHandle, PHAPPLC_USERNAME, FALSE, L"User name", 130, PH_ALIGN_LEFT, ULONG_MAX, DT_PATH_ELLIPSIS);
     PhAddTreeNewColumn(WindowHandle, PHAPPLC_FILENAME, TRUE, L"File name / Command line", 240, PH_ALIGN_LEFT, 7, DT_PATH_ELLIPSIS);
 
     PhCmInitializeManager(&AppTreeListCm, WindowHandle, PHAPPLC_MAXIMUM, PhpAppTreeNewPostSortFunction);
     PhInitializeTreeNewFilterSupport(&AppFilterSupport, WindowHandle, AppGroupList);
+    PhpInitializeAppTreeColumnHeaderCache();
 
     TreeNew_SetSort(WindowHandle, PHAPPLC_PRIVATEWS, DescendingSortOrder);
     TreeNew_SetTriState(WindowHandle, TRUE);
@@ -1138,7 +1166,18 @@ VOID PhUpdateAppTreeList(
         PhMoveReference(&cat->NameText, PhFormat(format, RTL_NUMBER_OF(format), 48));
     }
 
+    if (AppTreeColumnHeaderCache)
+    {
+        memset(AppTreeColumnHeaderCache, 0, AppTreeColumnHeaderCacheLength);
+    }
+
     TreeNew_NodesStructured(AppTreeListHandle);
+
+    {
+        HWND headerHandle = TreeNew_GetHeader(AppTreeListHandle);
+        if (headerHandle)
+            InvalidateRect(headerHandle, NULL, FALSE);
+    }
 }
 
 VOID PhOnAppsProcessesUpdated(
@@ -1739,6 +1778,159 @@ static BOOLEAN NTAPI PhpAppTreeNewCallback(
             }
         }
         return TRUE;
+
+    case TreeNewGetHeaderText:
+        {
+            PPH_TREENEW_GET_HEADER_TEXT getHeaderText = Parameter1;
+            PPH_TREENEW_COLUMN column = getHeaderText->Column;
+            SIZE_T returnLength;
+
+            getHeaderText->Flags = TN_CACHE;
+
+            switch (column->Id)
+            {
+            case PHAPPLC_COUNT:
+                {
+                    ULONG64 totalProcs = 0;
+                    PH_FORMAT format[1];
+                    ULONG i;
+
+                    for (i = 0; i < PhAppCategoryMaximum; i++)
+                        totalProcs += CategoryNodes[i]->ProcessCount;
+
+                    if (totalProcs == 0)
+                        break;
+
+                    PhInitFormatI64UGroupDigits(&format[0], totalProcs);
+
+                    if (PhFormatToBuffer(format, RTL_NUMBER_OF(format), getHeaderText->TextCache, getHeaderText->TextCacheSize, &returnLength))
+                    {
+                        getHeaderText->Text.Buffer = getHeaderText->TextCache;
+                        getHeaderText->Text.Length = returnLength - sizeof(UNICODE_NULL);
+                    }
+                }
+                return TRUE;
+
+            case PHAPPLC_PRIVATEWS:
+                {
+                    // System-wide physical RAM utilization (matches Task Manager Memory header)
+                    ULONG64 totalPages = PhSystemBasicInformation.NumberOfPhysicalPages;
+                    ULONG64 availPages = PhPerfInformation.AvailablePages;
+                    ULONG64 usedPages = (totalPages > availPages) ? (totalPages - availPages) : 0;
+                    ULONG64 usedBytes = UInt32x32To64((ULONG)usedPages, PAGE_SIZE);
+                    FLOAT percent = totalPages ? ((FLOAT)usedPages * 100.0f / (FLOAT)totalPages) : 0.0f;
+                    PH_FORMAT format[4];
+
+                    if (totalPages == 0)
+                        break;
+
+                    PhInitFormatF(&format[0], percent, 0);
+                    PhInitFormatS(&format[1], L"% (");
+                    PhInitFormatSize(&format[2], usedBytes);
+                    PhInitFormatC(&format[3], L')');
+
+                    if (PhFormatToBuffer(format, RTL_NUMBER_OF(format), getHeaderText->TextCache, getHeaderText->TextCacheSize, &returnLength))
+                    {
+                        getHeaderText->Text.Buffer = getHeaderText->TextCache;
+                        getHeaderText->Text.Length = returnLength - sizeof(UNICODE_NULL);
+                    }
+                }
+                return TRUE;
+
+            case PHAPPLC_WORKINGSET:
+                {
+                    // System-wide physical RAM used / total installed RAM
+                    ULONG64 totalPages = PhSystemBasicInformation.NumberOfPhysicalPages;
+                    ULONG64 availPages = PhPerfInformation.AvailablePages;
+                    ULONG64 usedPages = (totalPages > availPages) ? (totalPages - availPages) : 0;
+                    ULONG64 usedBytes = UInt32x32To64((ULONG)usedPages, PAGE_SIZE);
+                    ULONG64 totalBytes = UInt32x32To64((ULONG)totalPages, PAGE_SIZE);
+                    PH_FORMAT format[3];
+
+                    if (totalPages == 0)
+                        break;
+
+                    PhInitFormatSize(&format[0], usedBytes);
+                    PhInitFormatS(&format[1], L" / ");
+                    PhInitFormatSize(&format[2], totalBytes);
+
+                    if (PhFormatToBuffer(format, RTL_NUMBER_OF(format), getHeaderText->TextCache, getHeaderText->TextCacheSize, &returnLength))
+                    {
+                        getHeaderText->Text.Buffer = getHeaderText->TextCache;
+                        getHeaderText->Text.Length = returnLength - sizeof(UNICODE_NULL);
+                    }
+                }
+                return TRUE;
+
+            case PHAPPLC_PRIVATEBYTES:
+                {
+                    // System-wide commit charge / commit limit
+                    ULONG64 commitUsed = UInt32x32To64(PhPerfInformation.CommittedPages, PAGE_SIZE);
+                    ULONG64 commitLimit = UInt32x32To64(PhPerfInformation.CommitLimit, PAGE_SIZE);
+                    PH_FORMAT format[3];
+
+                    if (commitLimit == 0)
+                        break;
+
+                    PhInitFormatSize(&format[0], commitUsed);
+                    PhInitFormatS(&format[1], L" / ");
+                    PhInitFormatSize(&format[2], commitLimit);
+
+                    if (PhFormatToBuffer(format, RTL_NUMBER_OF(format), getHeaderText->TextCache, getHeaderText->TextCacheSize, &returnLength))
+                    {
+                        getHeaderText->Text.Buffer = getHeaderText->TextCache;
+                        getHeaderText->Text.Length = returnLength - sizeof(UNICODE_NULL);
+                    }
+                }
+                return TRUE;
+
+            case PHAPPLC_CPU:
+                {
+                    // System-wide CPU usage (matches Task Manager CPU header)
+                    FLOAT cpuPercent = (PhCpuKernelUsage + PhCpuUserUsage) * 100.0f;
+                    PH_FORMAT format[2];
+
+                    if (cpuPercent < 0.0f)
+                        cpuPercent = 0.0f;
+                    else if (cpuPercent > 100.0f)
+                        cpuPercent = 100.0f;
+
+                    PhInitFormatF(&format[0], cpuPercent, 1);
+                    PhInitFormatC(&format[1], L'%');
+
+                    if (PhFormatToBuffer(format, RTL_NUMBER_OF(format), getHeaderText->TextCache, getHeaderText->TextCacheSize, &returnLength))
+                    {
+                        getHeaderText->Text.Buffer = getHeaderText->TextCache;
+                        getHeaderText->Text.Length = returnLength - sizeof(UNICODE_NULL);
+                    }
+                }
+                return TRUE;
+
+            case PHAPPLC_IOTOTALRATE:
+                {
+                    ULONG64 totalIo = 0;
+                    PH_FORMAT format[2];
+                    ULONG i;
+
+                    for (i = 0; i < PhAppCategoryMaximum; i++)
+                        totalIo += CategoryNodes[i]->IoTotalRate;
+
+                    if (totalIo == 0)
+                        break;
+
+                    PhInitFormatSize(&format[0], totalIo);
+                    PhInitFormatS(&format[1], L"/s");
+
+                    if (PhFormatToBuffer(format, RTL_NUMBER_OF(format), getHeaderText->TextCache, getHeaderText->TextCacheSize, &returnLength))
+                    {
+                        getHeaderText->Text.Buffer = getHeaderText->TextCache;
+                        getHeaderText->Text.Length = returnLength - sizeof(UNICODE_NULL);
+                    }
+                }
+                return TRUE;
+            }
+        }
+        return FALSE;
     }
 
     return FALSE;

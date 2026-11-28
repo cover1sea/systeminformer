@@ -697,7 +697,8 @@ VOID PhMwpInitializeControls(
     PhMwpAppTreeNewHandle = PhCreateWindow(
         MAKEINTATOM(PhTreeWindowAtom),
         NULL,
-        WS_CHILD | WS_CLIPSIBLINGS | TN_STYLE_ICONS | TN_STYLE_DOUBLE_BUFFERED | thinRows | treelistBorder | treelistCustomColors,
+        WS_CHILD | WS_CLIPSIBLINGS | TN_STYLE_ICONS | TN_STYLE_DOUBLE_BUFFERED | TN_STYLE_CUSTOM_HEADERDRAW |
+        thinRows | treelistBorder | treelistCustomColors,
         x,
         y,
         width,
