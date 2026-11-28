@@ -862,7 +862,7 @@ VOID PhInitializeAppTreeList(
     PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_CPU, TRUE, L"CPU", 70, PH_ALIGN_RIGHT, 5, DT_RIGHT, TRUE);
     PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_IOTOTALRATE, TRUE, L"I/O total rate", 95, PH_ALIGN_RIGHT, 6, DT_RIGHT, TRUE);
     PhAddTreeNewColumn(WindowHandle, PHAPPLC_USERNAME, FALSE, L"User name", 130, PH_ALIGN_LEFT, ULONG_MAX, DT_PATH_ELLIPSIS);
-    PhAddTreeNewColumn(WindowHandle, PHAPPLC_FILENAME, TRUE, L"File name / Command line", 240, PH_ALIGN_LEFT, 7, DT_PATH_ELLIPSIS);
+    PhAddTreeNewColumn(WindowHandle, PHAPPLC_FILENAME, TRUE, L"File name / Command line", 240, PH_ALIGN_LEFT, 7, 0);
 
     PhCmInitializeManager(&AppTreeListCm, WindowHandle, PHAPPLC_MAXIMUM, PhpAppTreeNewPostSortFunction);
     PhInitializeTreeNewFilterSupport(&AppFilterSupport, WindowHandle, AppGroupList);
@@ -1596,9 +1596,17 @@ static BOOLEAN NTAPI PhpAppTreeNewCallback(
                 if (node->NodeType == PhAppNodeTypeProcess)
                 {
                     if (!PhIsNullOrEmptyString(node->ProcessItem->CommandLine))
-                        getCellText->Text = PhGetStringRef(node->ProcessItem->CommandLine);
+                    {
+                        PH_STRINGREF cmdRef = PhGetStringRef(node->ProcessItem->CommandLine);
+                        // Cap cell text length so huge command lines (e.g. >10k chars) never stall GDI DrawText.
+                        if (cmdRef.Length > 512 * sizeof(WCHAR))
+                            cmdRef.Length = 512 * sizeof(WCHAR);
+                        getCellText->Text = cmdRef;
+                    }
                     else
+                    {
                         getCellText->Text = PhGetStringRef(node->FileNameWin32);
+                    }
                 }
                 else if (node->NodeType == PhAppNodeTypeGroup)
                 {
