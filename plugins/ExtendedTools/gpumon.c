@@ -16,6 +16,12 @@
 #include "gpumon.h"
 
 static PH_CALLBACK_REGISTRATION EtGpuProcessesUpdatedCallbackRegistration;
+static PH_CALLBACK_REGISTRATION EtGpuQueryStatisticsCallbackRegistration;
+
+static VOID NTAPI EtGpuQueryProcessGpuStatisticsCallback(
+    _In_opt_ PVOID Parameter,
+    _In_opt_ PVOID Context
+    );
 
 BOOLEAN EtGpuEnabled = FALSE;
 BOOLEAN EtGpuSupported = FALSE;
@@ -126,6 +132,13 @@ VOID EtGpuMonitorInitialization(
             EtGpuProcessesUpdatedCallback,
             NULL,
             &EtGpuProcessesUpdatedCallbackRegistration
+            );
+
+        PhRegisterCallback(
+            PhGetGeneralCallback(GeneralCallbackQueryProcessGpuStatistics),
+            EtGpuQueryProcessGpuStatisticsCallback,
+            NULL,
+            &EtGpuQueryStatisticsCallbackRegistration
             );
     }
 }
@@ -1623,4 +1636,43 @@ D3DKMT_CLIENTHINT EtQueryProcessGpuClientHint(
     }
 
     return D3DKMT_CLIENTHINT_UNKNOWN;
+}
+
+/**
+ * Supplies GPU statistics to core views (the Apps tab) that cannot see ET_PROCESS_BLOCK.
+ *
+ * \param Parameter A PPH_PLUGIN_PROCESS_GPU_STATISTICS. ProcessItem == NULL requests system-wide totals.
+ * \param Context Unused.
+ */
+static VOID NTAPI EtGpuQueryProcessGpuStatisticsCallback(
+    _In_opt_ PVOID Parameter,
+    _In_opt_ PVOID Context
+    )
+{
+    PPH_PLUGIN_PROCESS_GPU_STATISTICS statistics = Parameter;
+
+    if (!statistics || !EtGpuEnabled)
+        return;
+
+    if (statistics->ProcessItem)
+    {
+        PET_PROCESS_BLOCK block;
+
+        if (!(block = EtGetProcessBlock(statistics->ProcessItem)))
+            return;
+
+        statistics->Utilization = block->GpuNodeUtilization;
+        statistics->DedicatedUsage = block->GpuDedicatedUsage;
+        statistics->SharedUsage = block->GpuSharedUsage;
+    }
+    else
+    {
+        statistics->Utilization = EtGpuNodeUsage;
+        statistics->DedicatedUsage = EtGpuDedicatedUsage;
+        statistics->SharedUsage = EtGpuSharedUsage;
+        statistics->DedicatedLimit = EtGpuDedicatedLimit;
+        statistics->SharedLimit = EtGpuSharedLimit;
+    }
+
+    statistics->Valid = TRUE;
 }

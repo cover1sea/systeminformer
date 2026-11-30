@@ -4,7 +4,7 @@
  * This file is part of System Informer.
  *
  * Task Manager-style grouped Applications tab (Apps / Background processes / Windows processes)
- * with live aggregated physical RAM (Private WS, Working set), Private bytes, CPU, and I/O.
+ * with live aggregated physical RAM (Private WS, Working set), Private bytes, CPU, I/O, GPU and VRAM.
  */
 
 #ifndef PH_APPTAB_H
@@ -22,7 +22,10 @@
 #define PHAPPLC_IOTOTALRATE  6
 #define PHAPPLC_USERNAME     7
 #define PHAPPLC_FILENAME     8
-#define PHAPPLC_MAXIMUM      9
+#define PHAPPLC_GPU          9
+#define PHAPPLC_GPUDEDICATED 10
+#define PHAPPLC_GPUSHARED    11
+#define PHAPPLC_MAXIMUM      12
 
 typedef enum _PH_APP_NODE_TYPE
 {
@@ -71,6 +74,9 @@ typedef struct _PH_APP_TREE_NODE
     SIZE_T PrivateBytes;
     FLOAT CpuUsage;
     ULONG64 IoTotalRate;
+    FLOAT GpuUsage;
+    ULONG64 GpuDedicated;
+    ULONG64 GpuShared;
 
     // Cached display strings
     PPH_STRING NameText;
@@ -80,6 +86,9 @@ typedef struct _PH_APP_TREE_NODE
     PPH_STRING PrivateBytesText;
     PPH_STRING CpuText;
     PPH_STRING IoTotalRateText;
+    PPH_STRING GpuText;
+    PPH_STRING GpuDedicatedText;
+    PPH_STRING GpuSharedText;
 
     PH_STRINGREF TextCache[PHAPPLC_MAXIMUM];
 } PH_APP_TREE_NODE, *PPH_APP_TREE_NODE;

@@ -226,6 +226,9 @@ static VOID PhpFreeAppTreeNode(
     PhClearReference(&Node->PrivateBytesText);
     PhClearReference(&Node->CpuText);
     PhClearReference(&Node->IoTotalRateText);
+    PhClearReference(&Node->GpuText);
+    PhClearReference(&Node->GpuDedicatedText);
+    PhClearReference(&Node->GpuSharedText);
 
     PhFree(Node);
 }
@@ -640,6 +643,46 @@ static VOID PhpFormatCpuString(
     }
 }
 
+// GPU statistics are collected by the ExtendedTools plugin and exposed through
+// GeneralCallbackQueryProcessGpuStatistics. Without that plugin every value stays zero.
+
+static BOOLEAN PhpQueryGpuStatistics(
+    _In_opt_ PPH_PROCESS_ITEM ProcessItem,
+    _Out_ PPH_PLUGIN_PROCESS_GPU_STATISTICS Statistics
+    )
+{
+    memset(Statistics, 0, sizeof(PH_PLUGIN_PROCESS_GPU_STATISTICS));
+    Statistics->ProcessItem = ProcessItem;
+
+    if (PhPluginsEnabled)
+    {
+        PhInvokeCallback(PhGetGeneralCallback(GeneralCallbackQueryProcessGpuStatistics), Statistics);
+    }
+
+    return Statistics->Valid;
+}
+
+static VOID PhpFormatGpuString(
+    _In_ FLOAT GpuUsage,
+    _Inout_ PPH_STRING *Target
+    )
+{
+    FLOAT percent = GpuUsage * 100.0f;
+
+    if (percent >= 0.005f)
+    {
+        PH_FORMAT format[2];
+
+        PhInitFormatF(&format[0], percent, 2);
+        PhInitFormatC(&format[1], L'%');
+        PhMoveReference(Target, PhFormat(format, RTL_NUMBER_OF(format), 16));
+    }
+    else
+    {
+        PhClearReference(Target);
+    }
+}
+
 static VOID PhpFormatIoRateString(
     _In_ ULONG64 IoRate,
     _Inout_ PPH_STRING *Target
@@ -743,6 +786,24 @@ BEGIN_APP_SORT_FUNCTION(IoTotalRate)
 }
 END_APP_SORT_FUNCTION
 
+BEGIN_APP_SORT_FUNCTION(Gpu)
+{
+    sortResult = singlecmp(node1->GpuUsage, node2->GpuUsage);
+}
+END_APP_SORT_FUNCTION
+
+BEGIN_APP_SORT_FUNCTION(GpuDedicated)
+{
+    sortResult = uint64cmp(node1->GpuDedicated, node2->GpuDedicated);
+}
+END_APP_SORT_FUNCTION
+
+BEGIN_APP_SORT_FUNCTION(GpuShared)
+{
+    sortResult = uint64cmp(node1->GpuShared, node2->GpuShared);
+}
+END_APP_SORT_FUNCTION
+
 BEGIN_APP_SORT_FUNCTION(UserName)
 {
     PPH_STRING u1 = (node1->NodeType == PhAppNodeTypeProcess && node1->ProcessItem) ? node1->ProcessItem->UserName : node1->UserName;
@@ -773,7 +834,10 @@ static VOID PhpSortAppNodeList(
         APP_SORT_FUNCTION(Cpu),
         APP_SORT_FUNCTION(IoTotalRate),
         APP_SORT_FUNCTION(UserName),
-        APP_SORT_FUNCTION(FileName)
+        APP_SORT_FUNCTION(FileName),
+        APP_SORT_FUNCTION(Gpu),
+        APP_SORT_FUNCTION(GpuDedicated),
+        APP_SORT_FUNCTION(GpuShared)
     };
     _CoreCrtNonSecureSearchSortCompareFunction sortFunction;
 
@@ -853,7 +917,7 @@ VOID PhInitializeAppTreeList(
     TreeNew_SetCallback(WindowHandle, PhpAppTreeNewCallback, NULL);
     TreeNew_SetImageList(WindowHandle, PhProcessSmallImageList);
 
-    // Default columns: Name, Procs/PID, Private WS (physical RAM), Working set, Private bytes, CPU, I/O, File/Cmd
+    // Default columns: Name, Procs/PID, Private WS (physical RAM), Working set, Private bytes, CPU, I/O, GPU, VRAM, File/Cmd
     PhAddTreeNewColumn(WindowHandle, PHAPPLC_NAME, TRUE, L"Name", 240, PH_ALIGN_LEFT, 0, 0);
     PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_COUNT, TRUE, L"Procs / PID", 75, PH_ALIGN_RIGHT, 1, DT_RIGHT, TRUE);
     PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_PRIVATEWS, TRUE, L"Private WS", 130, PH_ALIGN_RIGHT, 2, DT_RIGHT, TRUE);
@@ -862,7 +926,10 @@ VOID PhInitializeAppTreeList(
     PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_CPU, TRUE, L"CPU", 70, PH_ALIGN_RIGHT, 5, DT_RIGHT, TRUE);
     PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_IOTOTALRATE, TRUE, L"I/O total rate", 95, PH_ALIGN_RIGHT, 6, DT_RIGHT, TRUE);
     PhAddTreeNewColumn(WindowHandle, PHAPPLC_USERNAME, FALSE, L"User name", 130, PH_ALIGN_LEFT, ULONG_MAX, DT_PATH_ELLIPSIS);
-    PhAddTreeNewColumn(WindowHandle, PHAPPLC_FILENAME, TRUE, L"File name / Command line", 240, PH_ALIGN_LEFT, 7, 0);
+    PhAddTreeNewColumn(WindowHandle, PHAPPLC_FILENAME, TRUE, L"File name / Command line", 240, PH_ALIGN_LEFT, 9, 0);
+    PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_GPU, TRUE, L"GPU", 70, PH_ALIGN_RIGHT, 7, DT_RIGHT, TRUE);
+    PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_GPUDEDICATED, TRUE, L"GPU dedicated (VRAM)", 150, PH_ALIGN_RIGHT, 8, DT_RIGHT, TRUE);
+    PhAddTreeNewColumnEx(WindowHandle, PHAPPLC_GPUSHARED, FALSE, L"GPU shared", 150, PH_ALIGN_RIGHT, ULONG_MAX, DT_RIGHT, TRUE);
 
     PhCmInitializeManager(&AppTreeListCm, WindowHandle, PHAPPLC_MAXIMUM, PhpAppTreeNewPostSortFunction);
     PhInitializeTreeNewFilterSupport(&AppFilterSupport, WindowHandle, AppGroupList);
@@ -871,6 +938,58 @@ VOID PhInitializeAppTreeList(
     TreeNew_SetSort(WindowHandle, PHAPPLC_PRIVATEWS, DescendingSortOrder);
     TreeNew_SetTriState(WindowHandle, TRUE);
     TreeNew_SetRedraw(WindowHandle, TRUE);
+}
+
+static VOID PhpShowNewAppGpuColumns(
+    VOID
+    )
+{
+    static CONST ULONG newColumns[] = { PHAPPLC_GPU, PHAPPLC_GPUDEDICATED };
+    PH_TREENEW_COLUMN column;
+    ULONG order[PHAPPLC_MAXIMUM];
+    ULONG newOrder[PHAPPLC_MAXIMUM];
+    ULONG count;
+    ULONG newCount = 0;
+    ULONG i;
+    ULONG j;
+
+    for (i = 0; i < RTL_NUMBER_OF(newColumns); i++)
+    {
+        if (TreeNew_GetColumn(AppTreeListHandle, newColumns[i], &column) && !column.Visible)
+        {
+            column.Visible = TRUE;
+            TreeNew_SetColumn(AppTreeListHandle, TN_COLUMN_FLAG_VISIBLE, &column);
+        }
+    }
+
+    // Move the new columns in front of "File name / Command line" (or to the end).
+    count = TreeNew_GetVisibleColumnCount(AppTreeListHandle);
+
+    if (count == 0 || count > PHAPPLC_MAXIMUM || !TreeNew_GetColumnOrderArray(AppTreeListHandle, count, order))
+        return;
+
+    for (i = 0; i < count; i++)
+    {
+        if (order[i] == PHAPPLC_GPU || order[i] == PHAPPLC_GPUDEDICATED)
+            continue;
+
+        if (order[i] == PHAPPLC_FILENAME)
+        {
+            for (j = 0; j < RTL_NUMBER_OF(newColumns); j++)
+                newOrder[newCount++] = newColumns[j];
+        }
+
+        newOrder[newCount++] = order[i];
+    }
+
+    if (newCount < count)
+    {
+        for (j = 0; j < RTL_NUMBER_OF(newColumns); j++)
+            newOrder[newCount++] = newColumns[j];
+    }
+
+    if (newCount == count)
+        TreeNew_SetColumnOrderArray(AppTreeListHandle, count, newOrder);
 }
 
 VOID PhLoadSettingsAppTreeList(
@@ -883,6 +1002,16 @@ VOID PhLoadSettingsAppTreeList(
     settings = PhGetStringSetting(SETTING_APP_TREE_LIST_COLUMNS);
     sortSettings = PhGetStringSetting(SETTING_APP_TREE_LIST_SORT);
     PhCmLoadSettingsEx(AppTreeListHandle, &AppTreeListCm, 0, &settings->sr, &sortSettings->sr);
+
+    // Saved layouts from before the GPU columns existed would hide them; show them once.
+    if (PhGetIntegerSetting(SETTING_APP_TREE_LIST_COLUMNS_VERSION) < 1)
+    {
+        if (settings->Length != 0)
+            PhpShowNewAppGpuColumns();
+
+        PhSetIntegerSetting(SETTING_APP_TREE_LIST_COLUMNS_VERSION, 1);
+    }
+
     PhDereferenceObject(settings);
     PhDereferenceObject(sortSettings);
 
@@ -955,6 +1084,9 @@ VOID PhUpdateAppTreeList(
         cat->PrivateBytes = 0;
         cat->CpuUsage = 0.0f;
         cat->IoTotalRate = 0;
+        cat->GpuUsage = 0.0f;
+        cat->GpuDedicated = 0;
+        cat->GpuShared = 0;
         memset(cat->TextCache, 0, sizeof(PH_STRINGREF) * PHAPPLC_MAXIMUM);
         PhInvalidateTreeNewNode(&cat->Node, TN_CACHE_COLOR);
     }
@@ -969,6 +1101,9 @@ VOID PhUpdateAppTreeList(
         group->PrivateBytes = 0;
         group->CpuUsage = 0.0f;
         group->IoTotalRate = 0;
+        group->GpuUsage = 0.0f;
+        group->GpuDedicated = 0;
+        group->GpuShared = 0;
         group->SeenThisTick = FALSE;
         group->Category = PhAppCategoryBackground;
         memset(group->TextCache, 0, sizeof(PH_STRINGREF) * PHAPPLC_MAXIMUM);
@@ -994,6 +1129,7 @@ VOID PhUpdateAppTreeList(
         BOOLEAN hasVisibleWindow;
         BOOLEAN isWindowsProc;
         ULONG64 ioRate;
+        PH_PLUGIN_PROCESS_GPU_STATISTICS gpuStatistics;
 
         if (!item)
             continue;
@@ -1064,6 +1200,20 @@ VOID PhUpdateAppTreeList(
         procNode->PrivateBytes = item->VmCounters.PagefileUsage;
         procNode->CpuUsage = item->CpuUsage;
         procNode->IoTotalRate = ioRate;
+
+        if (PhpQueryGpuStatistics(item, &gpuStatistics))
+        {
+            procNode->GpuUsage = gpuStatistics.Utilization;
+            procNode->GpuDedicated = gpuStatistics.DedicatedUsage;
+            procNode->GpuShared = gpuStatistics.SharedUsage;
+        }
+        else
+        {
+            procNode->GpuUsage = 0.0f;
+            procNode->GpuDedicated = 0;
+            procNode->GpuShared = 0;
+        }
+
         PhInvalidateTreeNewNode(&procNode->Node, 0);
 
         PhAddItemList(groupNode->Children, procNode);
@@ -1076,6 +1226,9 @@ VOID PhUpdateAppTreeList(
         if (item->ProcessId != SYSTEM_IDLE_PROCESS_ID)
             groupNode->CpuUsage += procNode->CpuUsage;
         groupNode->IoTotalRate += ioRate;
+        groupNode->GpuUsage += procNode->GpuUsage;
+        groupNode->GpuDedicated += procNode->GpuDedicated;
+        groupNode->GpuShared += procNode->GpuShared;
 
         // Task Manager category elevation:
         // 1. Any process in the group has a visible top-level window -> Apps
@@ -1134,6 +1287,17 @@ VOID PhUpdateAppTreeList(
             cat->PrivateBytes += group->PrivateBytes;
             cat->CpuUsage += group->CpuUsage;
             cat->IoTotalRate += group->IoTotalRate;
+            cat->GpuDedicated += group->GpuDedicated;
+            cat->GpuShared += group->GpuShared;
+
+            // Engine utilization of several processes can overlap; cap the sums at 100%.
+            if (group->GpuUsage > 1.0f)
+                group->GpuUsage = 1.0f;
+
+            cat->GpuUsage += group->GpuUsage;
+
+            if (cat->GpuUsage > 1.0f)
+                cat->GpuUsage = 1.0f;
 
             if (group->ProcessCount > 1)
             {
@@ -1585,6 +1749,27 @@ static BOOLEAN NTAPI PhpAppTreeNewCallback(
                 getCellText->Text = PhGetStringRef(node->IoTotalRateText);
                 break;
 
+            case PHAPPLC_GPU:
+                PhpFormatGpuString(node->GpuUsage, &node->GpuText);
+                getCellText->Text = PhGetStringRef(node->GpuText);
+                break;
+
+            case PHAPPLC_GPUDEDICATED:
+                if (node->GpuDedicated != 0)
+                {
+                    PhMoveReference(&node->GpuDedicatedText, PhFormatSize(node->GpuDedicated, ULONG_MAX));
+                    getCellText->Text = PhGetStringRef(node->GpuDedicatedText);
+                }
+                break;
+
+            case PHAPPLC_GPUSHARED:
+                if (node->GpuShared != 0)
+                {
+                    PhMoveReference(&node->GpuSharedText, PhFormatSize(node->GpuShared, ULONG_MAX));
+                    getCellText->Text = PhGetStringRef(node->GpuSharedText);
+                }
+                break;
+
             case PHAPPLC_USERNAME:
                 if (node->NodeType == PhAppNodeTypeProcess)
                     getCellText->Text = PhGetStringRef(node->ProcessItem->UserName);
@@ -1928,6 +2113,72 @@ static BOOLEAN NTAPI PhpAppTreeNewCallback(
 
                     PhInitFormatSize(&format[0], totalIo);
                     PhInitFormatS(&format[1], L"/s");
+
+                    if (PhFormatToBuffer(format, RTL_NUMBER_OF(format), getHeaderText->TextCache, getHeaderText->TextCacheSize, &returnLength))
+                    {
+                        getHeaderText->Text.Buffer = getHeaderText->TextCache;
+                        getHeaderText->Text.Length = returnLength - sizeof(UNICODE_NULL);
+                    }
+                }
+                return TRUE;
+
+            case PHAPPLC_GPU:
+                {
+                    // System-wide GPU utilization (busiest engine, as in Task Manager)
+                    PH_PLUGIN_PROCESS_GPU_STATISTICS gpuStatistics;
+                    FLOAT gpuPercent;
+                    PH_FORMAT format[2];
+
+                    if (!PhpQueryGpuStatistics(NULL, &gpuStatistics))
+                        break;
+
+                    gpuPercent = gpuStatistics.Utilization * 100.0f;
+
+                    if (gpuPercent < 0.0f)
+                        gpuPercent = 0.0f;
+                    else if (gpuPercent > 100.0f)
+                        gpuPercent = 100.0f;
+
+                    PhInitFormatF(&format[0], gpuPercent, 1);
+                    PhInitFormatC(&format[1], L'%');
+
+                    if (PhFormatToBuffer(format, RTL_NUMBER_OF(format), getHeaderText->TextCache, getHeaderText->TextCacheSize, &returnLength))
+                    {
+                        getHeaderText->Text.Buffer = getHeaderText->TextCache;
+                        getHeaderText->Text.Length = returnLength - sizeof(UNICODE_NULL);
+                    }
+                }
+                return TRUE;
+
+            case PHAPPLC_GPUDEDICATED:
+            case PHAPPLC_GPUSHARED:
+                {
+                    // System-wide dedicated (VRAM) / shared GPU memory: in use / limit
+                    PH_PLUGIN_PROCESS_GPU_STATISTICS gpuStatistics;
+                    ULONG64 used;
+                    ULONG64 limit;
+                    PH_FORMAT format[3];
+
+                    if (!PhpQueryGpuStatistics(NULL, &gpuStatistics))
+                        break;
+
+                    if (column->Id == PHAPPLC_GPUDEDICATED)
+                    {
+                        used = gpuStatistics.DedicatedUsage;
+                        limit = gpuStatistics.DedicatedLimit;
+                    }
+                    else
+                    {
+                        used = gpuStatistics.SharedUsage;
+                        limit = gpuStatistics.SharedLimit;
+                    }
+
+                    if (limit == 0)
+                        break;
+
+                    PhInitFormatSize(&format[0], used);
+                    PhInitFormatS(&format[1], L" / ");
+                    PhInitFormatSize(&format[2], limit);
 
                     if (PhFormatToBuffer(format, RTL_NUMBER_OF(format), getHeaderText->TextCache, getHeaderText->TextCacheSize, &returnLength))
                     {

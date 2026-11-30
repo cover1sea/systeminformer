@@ -85,6 +85,7 @@ typedef enum _PH_GENERAL_CALLBACK
     GeneralCallbackSettingsUpdated,
     GeneralCallbackDangerousProcess,
     GeneralCallbackUpdateAutomatically,
+    GeneralCallbackQueryProcessGpuStatistics, // PPH_PLUGIN_PROCESS_GPU_STATISTICS Data [main thread]
 
     GeneralCallbackMaximum
 } PH_GENERAL_CALLBACK, *PPH_GENERAL_CALLBACK;
@@ -137,6 +138,21 @@ typedef struct _PH_PLUGIN_GET_TOOLTIP_TEXT
     PPH_STRING_BUILDER StringBuilder;
     ULONG ValidForMs;
 } PH_PLUGIN_GET_TOOLTIP_TEXT, *PPH_PLUGIN_GET_TOOLTIP_TEXT;
+
+// GeneralCallbackQueryProcessGpuStatistics
+// Lets a plugin (e.g. ExtendedTools) supply GPU statistics to core views such as the Apps tab.
+// ProcessItem == NULL queries system-wide totals; DedicatedLimit/SharedLimit are only set for that query.
+
+typedef struct _PH_PLUGIN_PROCESS_GPU_STATISTICS
+{
+    PPH_PROCESS_ITEM ProcessItem; // in
+    BOOLEAN Valid; // out
+    FLOAT Utilization; // out, 0.0 - 1.0
+    ULONG64 DedicatedUsage; // out, bytes
+    ULONG64 SharedUsage; // out, bytes
+    ULONG64 DedicatedLimit; // out, bytes (system query only)
+    ULONG64 SharedLimit; // out, bytes (system query only)
+} PH_PLUGIN_PROCESS_GPU_STATISTICS, *PPH_PLUGIN_PROCESS_GPU_STATISTICS;
 
 typedef struct _PH_PLUGIN_PROCESS_PROPCONTEXT
 {
