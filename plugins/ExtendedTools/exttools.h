@@ -793,6 +793,10 @@ BOOLEAN EtIsSoftwareDevice(
     _In_ D3DKMT_HANDLE AdapterHandle
     );
 
+BOOLEAN EtIsDisplayOnlyIndirectDevice(
+    _In_ D3DKMT_HANDLE AdapterHandle
+    );
+
 // etwmon
 
 extern BOOLEAN EtEtwEnabled;

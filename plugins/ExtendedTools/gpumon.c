@@ -300,6 +300,14 @@ BOOLEAN EtpGpuInitializeD3DStatistics(
             }
         }
 
+        // Virtual monitors (e.g. Meta Virtual Monitor) mirror the render GPU's memory sizes.
+        if (EtGpuSupported && EtIsDisplayOnlyIndirectDevice(adapterHandle))
+        {
+            if (entry->AdapterHandle == 0)
+                EtCloseAdapterHandle(adapterHandle);
+            continue;
+        }
+
         if (EtGpuSupported)
         {
             D3DKMT_SEGMENTSIZEINFO segmentInfo;

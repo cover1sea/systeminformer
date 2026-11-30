@@ -851,6 +851,35 @@ BOOLEAN EtIsSoftwareDevice(
     return FALSE;
 }
 
+/**
+ * Checks whether an adapter is a display-only indirect display device (IddCx virtual
+ * monitors such as VR or remote-desktop displays). These adapters report the memory
+ * of the GPU that renders for them, so counting them double-counts that GPU.
+ */
+BOOLEAN EtIsDisplayOnlyIndirectDevice(
+    _In_ D3DKMT_HANDLE AdapterHandle
+    )
+{
+    D3DKMT_ADAPTERTYPE adapterType;
+
+    memset(&adapterType, 0, sizeof(D3DKMT_ADAPTERTYPE));
+
+    if (NT_SUCCESS(EtQueryAdapterInformation(
+        AdapterHandle,
+        KMTQAITYPE_ADAPTERTYPE,
+        &adapterType,
+        sizeof(D3DKMT_ADAPTERTYPE)
+        )))
+    {
+        if (adapterType.IndirectDisplayDevice && !adapterType.RenderSupported)
+        {
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
 PPH_STRING EtGetNodeEngineTypeString(
     _In_ D3DKMT_NODEMETADATA* NodeMetaData
     )
