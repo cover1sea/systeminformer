@@ -1199,12 +1199,29 @@ BOOLEAN GraphicsDeviceSectionCallback(
             PPH_GRAPH_DRAW_INFO drawInfo = Parameter1;
 
             drawInfo->Flags = PH_GRAPH_USE_GRID_X | PH_GRAPH_USE_GRID_Y | (GraphicsEnableScaleText ? PH_GRAPH_LABEL_MAX_Y : 0);
-            Section->Parameters->ColorSetupFunction(drawInfo, PhGetIntegerSetting(SETTING_COLOR_CPU_KERNEL), 0, Section->Parameters->WindowDpi);
+
+            // VRAM (or shared memory when there is no dedicated memory) as an overlaid line.
+            if (context->DeviceEntry->DedicatedLimit || context->DeviceEntry->SharedLimit)
+                drawInfo->Flags |= PH_GRAPH_OVERLAY_LINE_2;
+
+            Section->Parameters->ColorSetupFunction(drawInfo, PhGetIntegerSetting(SETTING_COLOR_CPU_KERNEL), PhGetIntegerSetting(SETTING_COLOR_PRIVATE), Section->Parameters->WindowDpi);
             PhGetDrawInfoGraphBuffers(&Section->GraphState.Buffers, drawInfo, context->DeviceEntry->GpuUsageHistory.Count);
 
             if (!Section->GraphState.Valid)
             {
                 PhCopyCircularBuffer_FLOAT(&context->DeviceEntry->GpuUsageHistory, Section->GraphState.Data1, drawInfo->LineDataCount);
+
+                if (FlagOn(drawInfo->Flags, PH_GRAPH_OVERLAY_LINE_2) && Section->GraphState.Data2)
+                {
+                    PPH_CIRCULAR_BUFFER_ULONG64 memoryHistory = context->DeviceEntry->DedicatedLimit ? &context->DeviceEntry->DedicatedHistory : &context->DeviceEntry->SharedHistory;
+                    FLOAT memoryLimit = (FLOAT)(context->DeviceEntry->DedicatedLimit ? context->DeviceEntry->DedicatedLimit : context->DeviceEntry->SharedLimit);
+
+                    for (ULONG i = 0; i < drawInfo->LineDataCount; i++)
+                    {
+                        Section->GraphState.Data2[i] = i < memoryHistory->Count ?
+                            (FLOAT)PhGetItemCircularBuffer_ULONG64(memoryHistory, i) / memoryLimit : 0.0f;
+                    }
+                }
 
                 if (GraphicsEnableScaleGraph)
                 {
@@ -1250,12 +1267,30 @@ BOOLEAN GraphicsDeviceSectionCallback(
 
             gpu = PhGetItemCircularBuffer_FLOAT(&context->DeviceEntry->GpuUsageHistory, getTooltipText->Index);
 
-            // %.2f%%%s\n%s
-            PhInitFormatF(&format[0], gpu * 100, 2);
-            PhInitFormatS(&format[1], L"%\n");
-            PhInitFormatSR(&format[2], PH_AUTO_T(PH_STRING, PhGetStatisticsTimeString(NULL, getTooltipText->Index))->sr);
+            if (context->DeviceEntry->DedicatedLimit || context->DeviceEntry->SharedLimit)
+            {
+                PPH_CIRCULAR_BUFFER_ULONG64 memoryHistory = context->DeviceEntry->DedicatedLimit ? &context->DeviceEntry->DedicatedHistory : &context->DeviceEntry->SharedHistory;
+                PH_FORMAT memoryFormat[6];
 
-            PhMoveReference(&Section->GraphState.TooltipText, PhFormat(format, RTL_NUMBER_OF(format), 0));
+                // %.2f%%\n%s: %s\n%s
+                PhInitFormatF(&memoryFormat[0], gpu * 100, 2);
+                PhInitFormatS(&memoryFormat[1], L"%\n");
+                PhInitFormatS(&memoryFormat[2], context->DeviceEntry->DedicatedLimit ? L"Dedicated memory: " : L"Shared memory: ");
+                PhInitFormatSize(&memoryFormat[3], getTooltipText->Index < memoryHistory->Count ? PhGetItemCircularBuffer_ULONG64(memoryHistory, getTooltipText->Index) : 0);
+                PhInitFormatC(&memoryFormat[4], L'\n');
+                PhInitFormatSR(&memoryFormat[5], PH_AUTO_T(PH_STRING, PhGetStatisticsTimeString(NULL, getTooltipText->Index))->sr);
+
+                PhMoveReference(&Section->GraphState.TooltipText, PhFormat(memoryFormat, RTL_NUMBER_OF(memoryFormat), 0));
+            }
+            else
+            {
+                // %.2f%%%s\n%s
+                PhInitFormatF(&format[0], gpu * 100, 2);
+                PhInitFormatS(&format[1], L"%\n");
+                PhInitFormatSR(&format[2], PH_AUTO_T(PH_STRING, PhGetStatisticsTimeString(NULL, getTooltipText->Index))->sr);
+
+                PhMoveReference(&Section->GraphState.TooltipText, PhFormat(format, RTL_NUMBER_OF(format), 0));
+            }
 
             getTooltipText->Text = PhGetStringRef(Section->GraphState.TooltipText);
         }
@@ -1272,6 +1307,13 @@ BOOLEAN GraphicsDeviceSectionCallback(
             if (!PhIsNullOrEmptyString(context->Description))
             {
                 drawPanel->Title = PhReferenceObject(context->Description);
+            }
+
+            // The memory line of the panel uses the color of the overlaid memory line.
+            if (context->DeviceEntry->DedicatedLimit || context->DeviceEntry->SharedLimit)
+            {
+                drawPanel->SubTitleLine2ColorValid = TRUE;
+                drawPanel->SubTitleLine2Color = PhGetIntegerSetting(SETTING_COLOR_PRIVATE);
             }
 
             // Note: Intel IGP devices don't have dedicated usage/limit values. (dmex)

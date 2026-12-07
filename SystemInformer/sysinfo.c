@@ -2211,6 +2211,43 @@ VOID PhSipDrawSeparator(
     DeleteDC(bufferDc);
 }
 
+// Draws the panel subtitle; the lines after the first one can have their own color.
+static VOID PhSipDrawPanelSubTitle(
+    _In_ HDC hdc,
+    _In_ PPH_SYSINFO_DRAW_PANEL DrawPanel,
+    _In_ PPH_STRINGREF Text,
+    _In_ PRECT Rect,
+    _In_ ULONG Flags,
+    _In_ LONG LineHeight
+    )
+{
+    PH_STRINGREF firstLine;
+    PH_STRINGREF remainingLines;
+    RECT remainingRect;
+    COLORREF lineColor;
+    COLORREF oldColor;
+
+    if (!DrawPanel->SubTitleLine2ColorValid || !PhSplitStringRefAtChar(Text, L'\n', &firstLine, &remainingLines))
+    {
+        DrawText(hdc, Text->Buffer, (ULONG)Text->Length / sizeof(WCHAR), Rect, Flags);
+        return;
+    }
+
+    DrawText(hdc, firstLine.Buffer, (ULONG)firstLine.Length / sizeof(WCHAR), Rect, Flags);
+
+    // Lighten the line color on dark backgrounds so the text stays readable.
+    lineColor = DrawPanel->SubTitleLine2Color;
+
+    if (PhSiGetGraphPalette() == PhSiGraphPaletteDark)
+        lineColor = PhGsMixColor(lineColor, RGB(0xff, 0xff, 0xff), 110);
+
+    remainingRect = *Rect;
+    remainingRect.top += LineHeight;
+    oldColor = SetTextColor(hdc, lineColor);
+    DrawText(hdc, remainingLines.Buffer, (ULONG)remainingLines.Length / sizeof(WCHAR), &remainingRect, Flags);
+    SetTextColor(hdc, oldColor);
+}
+
 VOID PhSipDrawPanel(
     _In_ PPH_SYSINFO_SECTION Section,
     _In_ HDC hdc,
@@ -2269,6 +2306,8 @@ VOID PhSipDrawPanel(
     sysInfoDrawPanel.Title = NULL;
     sysInfoDrawPanel.SubTitle = NULL;
     sysInfoDrawPanel.SubTitleOverflow = NULL;
+    sysInfoDrawPanel.SubTitleLine2ColorValid = FALSE;
+    sysInfoDrawPanel.SubTitleLine2Color = 0;
 
     Section->Callback(Section, SysInfoGraphDrawPanel, &sysInfoDrawPanel, NULL);
 
@@ -2504,12 +2543,12 @@ VOID PhSipDefaultDrawPanel(
                 if (lineWidth < rectWidth || !DrawPanel->SubTitleOverflow)
                 {
                     // Text fits; draw normally.
-                    DrawText(hdc, DrawPanel->SubTitle->Buffer, (ULONG)DrawPanel->SubTitle->Length / sizeof(WCHAR), &rect, flags);
+                    PhSipDrawPanelSubTitle(hdc, DrawPanel, &DrawPanel->SubTitle->sr, &rect, flags, lineHeight);
                 }
                 else
                 {
                     // Text doesn't fit; draw the alternative text.
-                    DrawText(hdc, DrawPanel->SubTitleOverflow->Buffer, (ULONG)DrawPanel->SubTitleOverflow->Length / sizeof(WCHAR), &rect, flags);
+                    PhSipDrawPanelSubTitle(hdc, DrawPanel, &DrawPanel->SubTitleOverflow->sr, &rect, flags, lineHeight);
                 }
             }
             else

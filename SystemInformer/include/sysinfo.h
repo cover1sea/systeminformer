@@ -119,6 +119,11 @@ typedef struct _PH_SYSINFO_DRAW_PANEL
     PPH_STRING Title;
     PPH_STRING SubTitle;
     PPH_STRING SubTitleOverflow;
+
+    // Optional color for the text after the first line break of SubTitle, e.g. to match an
+    // overlaid line 2 of the graph.
+    BOOLEAN SubTitleLine2ColorValid;
+    COLORREF SubTitleLine2Color;
 } PH_SYSINFO_DRAW_PANEL, *PPH_SYSINFO_DRAW_PANEL;
 // end_phapppub
 

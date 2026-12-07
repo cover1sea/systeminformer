@@ -301,6 +301,101 @@ FORCEINLINE ULONG PhpBlendGraphColor3(
     return (rb & 0x00ff00ff) | (g & 0x0000ff00);
 }
 
+// Line 2 is drawn on its own over line 1 (PH_GRAPH_OVERLAY_LINE_2) instead of stacked on it.
+#define PH_GRAPH_HAS_LINE_2(Flags) (((Flags) & (PH_GRAPH_USE_LINE_2 | PH_GRAPH_OVERLAY_LINE_2)) != 0)
+
+// Height of the overlay line at horizontal position X, in rows from the bottom.
+static BOOLEAN PhpGetGraphOverlayY(
+    _In_ PPH_GRAPH_DRAW_INFO PH_RESTRICT DrawInfo,
+    _In_ FLOAT Origin,
+    _In_ FLOAT X,
+    _Out_ PFLOAT Y
+    )
+{
+    FLOAT t = (Origin - X) * 0.5f; // data point i is centered on Origin - 2 * i
+    FLOAT value;
+    ULONG index;
+
+    if (t < 0.0f)
+        t = 0.0f;
+    if (t > (FLOAT)(DrawInfo->LineDataCount - 1))
+        return FALSE;
+
+    index = (ULONG)t;
+    value = DrawInfo->LineData2[index];
+
+    if (index + 1 < DrawInfo->LineDataCount)
+        value += (DrawInfo->LineData2[index + 1] - value) * (t - (FLOAT)index);
+
+    if (!(value >= 0.0f)) // also catches NaN
+        value = 0.0f;
+    if (value > 1.0f)
+        value = 1.0f;
+
+    *Y = value * (DrawInfo->Height - 1) + 0.5f;
+
+    return TRUE;
+}
+
+// Draws line 2 as an anti-aliased stroke over the rendered graph. Used by both renderers so
+// neither of them has to know about overlaid lines.
+static VOID PhpDrawGraphOverlayLine(
+    _In_ PVOID PH_RESTRICT Bits,
+    _In_ PPH_GRAPH_DRAW_INFO PH_RESTRICT DrawInfo,
+    _In_ FLOAT Offset
+    )
+{
+    PULONG PH_RESTRICT bits = Bits;
+    LONG width = DrawInfo->Width;
+    LONG height = DrawInfo->Height;
+    ULONG color;
+    FLOAT origin;
+    FLOAT halfWidth;
+
+    if (!(DrawInfo->Flags & PH_GRAPH_OVERLAY_LINE_2) || (DrawInfo->Flags & PH_GRAPH_USE_LINE_2))
+        return;
+    if (!DrawInfo->LineData2 || DrawInfo->LineDataCount == 0 || width <= 0 || height <= 1)
+        return;
+
+    color = COLORREF_TO_BITS(DrawInfo->LineColor2);
+    origin = (FLOAT)width - 0.5f + Offset;
+    halfWidth = height < 40 ? 0.5f : 0.9f;
+
+    for (LONG x = 0; x < width; x++)
+    {
+        FLOAT yLeft;
+        FLOAT yRight;
+        FLOAT yMin;
+        FLOAT yMax;
+        LONG firstRow;
+        LONG lastRow;
+
+        if (!PhpGetGraphOverlayY(DrawInfo, origin, (FLOAT)x, &yLeft))
+            continue;
+        if (!PhpGetGraphOverlayY(DrawInfo, origin, (FLOAT)x + 1.0f, &yRight))
+            yRight = yLeft;
+
+        // Cover the whole span of the segment in this column so steep steps stay connected.
+        yMin = min(yLeft, yRight) - halfWidth;
+        yMax = max(yLeft, yRight) + halfWidth;
+        firstRow = max((LONG)floorf(yMin), 0);
+        lastRow = min((LONG)ceilf(yMax), height) - 1;
+
+        for (LONG y = firstRow; y <= lastRow; y++)
+        {
+            FLOAT coverage = min(yMax, (FLOAT)y + 1.0f) - max(yMin, (FLOAT)y);
+            ULONG weight = PhpGraphCoverageToWeight(coverage);
+            PULONG pixel;
+
+            if (weight == 0)
+                continue;
+
+            pixel = &bits[y * width + x]; // row 0 is the bottom
+            *pixel = PhpBlendGraphColor(*pixel, color, weight) | (*pixel & 0xff000000);
+        }
+    }
+}
+
 static VOID PhpDrawGraphClassic(
     _In_ PVOID PH_RESTRICT Bits,
     _In_ PPH_GRAPH_DRAW_INFO PH_RESTRICT DrawInfo,
@@ -2183,8 +2278,8 @@ static VOID PhpDrawGraphDirect(
  * \li The graph is fixed to the origin (0, 0).
  * \li The total size of the bitmap is assumed to be \a Width and \a Height in \a DrawInfo.
  * \li \a Step is fixed at 2.
- * \li If \ref PH_GRAPH_USE_LINE_2 is specified in \a Flags, \ref PH_GRAPH_OVERLAY_LINE_2 is never
- * used.
+ * \li If \ref PH_GRAPH_USE_LINE_2 is specified in \a Flags, \ref PH_GRAPH_OVERLAY_LINE_2 is ignored.
+ * With only \ref PH_GRAPH_OVERLAY_LINE_2, line 2 is drawn as a separate line over line 1.
  */
 VOID PhDrawGraphDirect(
     _In_ HDC hdc,
@@ -2334,11 +2429,13 @@ static VOID PhpDrawGraphDirect(
 
     if (Options->Smooth && PhpDrawGraphSmooth(Bits, DrawInfo, Options, Offset, &labelMaxY, &labelDataIndex))
     {
+        PhpDrawGraphOverlayLine(Bits, DrawInfo, Offset);
         PhpDrawGraphText(hdc, DrawInfo, Options, &surface, TRUE, Offset, ValueDrawInfo, LabelCache, labelMaxY, labelDataIndex);
     }
     else
     {
         PhpDrawGraphClassic(Bits, DrawInfo, Options, &labelMaxY, &labelDataIndex);
+        PhpDrawGraphOverlayLine(Bits, DrawInfo, 0);
         PhpDrawGraphText(hdc, DrawInfo, Options, &surface, FALSE, 0, NULL, NULL, labelMaxY, labelDataIndex);
     }
 }
@@ -2807,7 +2904,7 @@ static VOID PhpCaptureGraphAnimationTarget(
 
     memcpy(Context->AnimationTarget1, Context->DrawInfo.LineData1, count * sizeof(FLOAT));
 
-    if ((Context->DrawInfo.Flags & PH_GRAPH_USE_LINE_2) && Context->DrawInfo.LineData2)
+    if (PH_GRAPH_HAS_LINE_2(Context->DrawInfo.Flags) && Context->DrawInfo.LineData2)
         memcpy(Context->AnimationTarget2, Context->DrawInfo.LineData2, count * sizeof(FLOAT));
     else
         memset(Context->AnimationTarget2, 0, count * sizeof(FLOAT));
@@ -3593,8 +3690,11 @@ VOID PhGetDrawInfoGraphBuffers(
     {
         if (Buffers->Data1)
             PhFree(Buffers->Data1);
-        if ((DrawInfo->Flags & PH_GRAPH_USE_LINE_2) && Buffers->Data2)
+        if (Buffers->Data2)
+        {
             PhFree(Buffers->Data2);
+            Buffers->Data2 = NULL;
+        }
 
         Buffers->AllocatedCount *= 2;
 
@@ -3603,11 +3703,16 @@ VOID PhGetDrawInfoGraphBuffers(
 
         Buffers->Data1 = PhAllocate(Buffers->AllocatedCount * sizeof(FLOAT));
 
-        if (DrawInfo->Flags & PH_GRAPH_USE_LINE_2)
+        if (PH_GRAPH_HAS_LINE_2(DrawInfo->Flags))
         {
             Buffers->Data2 = PhAllocate(Buffers->AllocatedCount * sizeof(FLOAT));
         }
 
+        Buffers->Valid = FALSE;
+    }
+    else if (PH_GRAPH_HAS_LINE_2(DrawInfo->Flags) && !Buffers->Data2 && Buffers->AllocatedCount)
+    {
+        Buffers->Data2 = PhAllocate(Buffers->AllocatedCount * sizeof(FLOAT));
         Buffers->Valid = FALSE;
     }
 

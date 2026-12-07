@@ -147,12 +147,29 @@ BOOLEAN EtpGpuSysInfoSectionCallback(
             PPH_GRAPH_DRAW_INFO drawInfo = Parameter1;
 
             drawInfo->Flags = PH_GRAPH_USE_GRID_X | PH_GRAPH_USE_GRID_Y | (EtEnableScaleText ? PH_GRAPH_LABEL_MAX_Y : 0);
-            Section->Parameters->ColorSetupFunction(drawInfo, PhGetIntegerSetting(SETTING_COLOR_CPU_KERNEL), 0, Section->Parameters->WindowDpi);
+
+            // VRAM (or shared memory when there is no dedicated memory) as an overlaid line.
+            if (EtGpuDedicatedLimit || EtGpuSharedLimit)
+                drawInfo->Flags |= PH_GRAPH_OVERLAY_LINE_2;
+
+            Section->Parameters->ColorSetupFunction(drawInfo, PhGetIntegerSetting(SETTING_COLOR_CPU_KERNEL), PhGetIntegerSetting(SETTING_COLOR_PRIVATE), Section->Parameters->WindowDpi);
             PhGetDrawInfoGraphBuffers(&Section->GraphState.Buffers, drawInfo, EtGpuNodeHistory.Count);
 
             if (!Section->GraphState.Valid)
             {
                 PhCopyCircularBuffer_FLOAT(&EtGpuNodeHistory, Section->GraphState.Data1, drawInfo->LineDataCount);
+
+                if (FlagOn(drawInfo->Flags, PH_GRAPH_OVERLAY_LINE_2) && Section->GraphState.Data2)
+                {
+                    PPH_CIRCULAR_BUFFER_ULONG64 memoryHistory = EtGpuDedicatedLimit ? &EtGpuDedicatedHistory : &EtGpuSharedHistory;
+                    FLOAT memoryLimit = (FLOAT)(EtGpuDedicatedLimit ? EtGpuDedicatedLimit : EtGpuSharedLimit);
+
+                    for (ULONG i = 0; i < drawInfo->LineDataCount; i++)
+                    {
+                        Section->GraphState.Data2[i] = i < memoryHistory->Count ?
+                            (FLOAT)PhGetItemCircularBuffer_ULONG64(memoryHistory, i) / memoryLimit : 0.0f;
+                    }
+                }
 
                 if (EtEnableScaleGraph)
                 {
@@ -217,6 +234,23 @@ BOOLEAN EtpGpuSysInfoSectionCallback(
 
             PhMoveReference(&Section->GraphState.TooltipText, PhFormat(format, RTL_NUMBER_OF(format), 0));
 
+            if (EtGpuDedicatedLimit || EtGpuSharedLimit)
+            {
+                PPH_CIRCULAR_BUFFER_ULONG64 memoryHistory = EtGpuDedicatedLimit ? &EtGpuDedicatedHistory : &EtGpuSharedHistory;
+                PH_FORMAT memoryFormat[7];
+
+                // %.2f%%%s\n%s: %s\n%s
+                PhInitFormatF(&memoryFormat[0], gpu * 100, EtMaxPrecisionUnit);
+                PhInitFormatC(&memoryFormat[1], L'%');
+                PhInitFormatSR(&memoryFormat[2], PH_AUTO_T(PH_STRING, EtpGpuGetMaxNodeString(getTooltipText->Index))->sr);
+                PhInitFormatS(&memoryFormat[3], EtGpuDedicatedLimit ? L"\nDedicated memory: " : L"\nShared memory: ");
+                PhInitFormatSize(&memoryFormat[4], getTooltipText->Index < memoryHistory->Count ? PhGetItemCircularBuffer_ULONG64(memoryHistory, getTooltipText->Index) : 0);
+                PhInitFormatC(&memoryFormat[5], L'\n');
+                PhInitFormatSR(&memoryFormat[6], PH_AUTO_T(PH_STRING, PhGetStatisticsTimeString(NULL, getTooltipText->Index))->sr);
+
+                PhMoveReference(&Section->GraphState.TooltipText, PhFormat(memoryFormat, RTL_NUMBER_OF(memoryFormat), 0));
+            }
+
             getTooltipText->Text = PhGetStringRef(Section->GraphState.TooltipText);
         }
         return TRUE;
@@ -228,6 +262,13 @@ BOOLEAN EtpGpuSysInfoSectionCallback(
                 break;
 
             drawPanel->Title = PhCreateString(L"GPU");
+
+            // The memory line of the panel uses the color of the overlaid memory line.
+            if (EtGpuDedicatedLimit || EtGpuSharedLimit)
+            {
+                drawPanel->SubTitleLine2ColorValid = TRUE;
+                drawPanel->SubTitleLine2Color = PhGetIntegerSetting(SETTING_COLOR_PRIVATE);
+            }
 
             // Note: Intel IGP devices don't have dedicated usage/limit values. (dmex)
             if (EtGpuDedicatedUsage && EtGpuDedicatedLimit)
