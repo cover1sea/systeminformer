@@ -1,3 +1,7 @@
+> [!NOTE]
+> これは System Informer の**非公式フォーク**です（本家: https://github.com/winsiderss/systeminformer ）。
+> 追加した機能、削除したもの、導入方法は [FORK.md](FORK.md) にまとめています。以下は本家の README です。
+
 <p align="center">
     <a href="https://systeminformer.com">
         <img src="https://github.com/winsiderss/systeminformer/raw/master/SystemInformer/resources/systeminformer-128x128.png"/>
