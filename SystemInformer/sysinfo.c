@@ -53,7 +53,13 @@ static HANDLE PhSipThread = NULL;
 static PPH_LIST PhSipDialogList = NULL;
 static PH_EVENT InitializedEvent = PH_EVENT_INIT;
 static PCWSTR InitialSectionName;
-static RECT MinimumSize;
+static RECT MinimumSize; // section view minimum (window size)
+static SIZE SummaryMinimumClientSize; // summary view minimum (client size)
+static BOOLEAN SectionAutoGrown = FALSE;
+static RECT SummaryRestoreRect;
+static RECT SectionGrownRect;
+static BOOLEAN CompactMode = FALSE;
+static ULONG CompactLastClickTick = 0;
 static PH_CALLBACK_REGISTRATION ProcessesUpdatedRegistration;
 static PH_CALLBACK_REGISTRATION SettingsUpdatedRegistration;
 
@@ -81,6 +87,9 @@ static LONG SummaryGraphSpacing;
 
 VOID PhSipLayoutSummaryView(VOID);
 VOID PhSipLayoutSectionView(VOID);
+static VOID PhSipSetCompactMode(_In_ BOOLEAN Enable);
+static VOID PhSipUpdateMinimumSize(VOID);
+static LRESULT PhSipCompactHitTest(_In_ LONG ScreenX, _In_ LONG ScreenY);
 
 static VOID PhSipFillContainerBackground(
     _In_ HDC hdc,
@@ -223,6 +232,8 @@ VOID PhSipShowSectionContextMenu(
 
     PhInsertEMenuItem(menu, moveUpItem, ULONG_MAX);
     PhInsertEMenuItem(menu, moveDownItem, ULONG_MAX);
+    PhInsertEMenuItem(menu, PhCreateEMenuSeparator(), ULONG_MAX);
+    PhInsertEMenuItem(menu, PhCreateEMenuItem(CompactMode ? PH_EMENU_CHECKED : 0, 3, L"Compact mode (always on top)", NULL, NULL), ULONG_MAX);
 
     if (X == -1 && Y == -1)
     {
@@ -255,6 +266,10 @@ VOID PhSipShowSectionContextMenu(
                 PhSipLayoutSectionView();
 
             InvalidateRect(PhSipWindow, NULL, TRUE);
+        }
+        else if (selectedItem->Id == 3) // Compact mode
+        {
+            PhSipSetCompactMode(!CompactMode);
         }
         else if (selectedItem->Id == 2) // Move Down
         {
@@ -461,6 +476,35 @@ INT_PTR CALLBACK PhSipSysInfoDialogProc(
             PhSipOnSizing((ULONG)wParam, (PRECT)lParam);
         }
         break;
+    case WM_NCCALCSIZE:
+        {
+            if (CompactMode && wParam)
+            {
+                // No caption or frame: the client area covers the whole window.
+                SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, 0);
+                return TRUE;
+            }
+        }
+        break;
+    case WM_NCHITTEST:
+        {
+            if (CompactMode)
+            {
+                SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, PhSipCompactHitTest(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)));
+                return TRUE;
+            }
+        }
+        break;
+    case WM_NCLBUTTONDBLCLK:
+        {
+            if (CompactMode && wParam == HTCAPTION)
+            {
+                PhSipSetCompactMode(FALSE);
+                SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, 0);
+                return TRUE;
+            }
+        }
+        break;
     case WM_THEMECHANGED:
         {
             PhSipOnThemeChanged();
@@ -520,6 +564,7 @@ INT_PTR CALLBACK PhSipSysInfoDialogProc(
     case WM_DPICHANGED:
         {
             PhSipInitializeParameters();
+            PhSipUpdateMinimumSize();
             PhSipUpdateThemeData();
 
             if (SectionList)
@@ -609,6 +654,257 @@ INT_PTR CALLBACK PhSipContainerDialogProc(
     }
 
     return FALSE;
+}
+
+static VOID PhSipUpdateMinimumSize(
+    VOID
+    )
+{
+    ULONG count = SectionList ? SectionList->Count : 0;
+
+    // Section view embeds the section dialogs, which need the full size.
+    MinimumSize.left = 0;
+    MinimumSize.top = 0;
+    MinimumSize.right = 430;
+    MinimumSize.bottom = 290;
+    MapDialogRect(PhSipWindow, &MinimumSize);
+
+    MinimumSize.right += CurrentParameters.PanelWidth;
+    MinimumSize.right += PhGetSystemMetrics(SM_CXFRAME, CurrentParameters.WindowDpi) * 2;
+    MinimumSize.bottom += PhGetSystemMetrics(SM_CYFRAME, CurrentParameters.WindowDpi) * 2;
+
+    // Summary view only stacks graphs; each graph needs room for its title.
+    SummaryMinimumClientSize.cx =
+        CurrentParameters.WindowPadding * 2 +
+        CurrentParameters.PanelWidth * 2;
+    SummaryMinimumClientSize.cy =
+        CurrentParameters.WindowPadding * 2 +
+        (LONG)count * (CurrentParameters.PanelPadding * 2 + CurrentParameters.MediumFontHeight);
+
+    if (count > 1)
+        SummaryMinimumClientSize.cy += (LONG)(count - 1) * CurrentParameters.GraphPadding;
+}
+
+// Section view needs more room than summary view. When the window was shrunk in summary
+// view, grow it on entering section view and shrink it back on returning.
+
+static VOID PhSipEnsureSectionViewSize(
+    VOID
+    )
+{
+    RECT windowRect;
+    RECT newRect;
+    LONG width;
+    LONG height;
+    MONITORINFO monitorInfo = { sizeof(MONITORINFO) };
+
+    if (IsZoomed(PhSipWindow) || IsIconic(PhSipWindow))
+        return;
+    if (!FlagOn(PhGetWindowStyle(PhSipWindow), WS_CAPTION)) // F11 full screen or compact mode
+        return;
+    if (!GetWindowRect(PhSipWindow, &windowRect))
+        return;
+
+    width = windowRect.right - windowRect.left;
+    height = windowRect.bottom - windowRect.top;
+
+    if (width >= MinimumSize.right && height >= MinimumSize.bottom)
+        return;
+
+    newRect = windowRect;
+    newRect.right = newRect.left + max(width, MinimumSize.right);
+    newRect.bottom = newRect.top + max(height, MinimumSize.bottom);
+
+    if (GetMonitorInfo(MonitorFromWindow(PhSipWindow, MONITOR_DEFAULTTONEAREST), &monitorInfo))
+    {
+        if (newRect.right > monitorInfo.rcWork.right)
+            OffsetRect(&newRect, max(monitorInfo.rcWork.right - newRect.right, monitorInfo.rcWork.left - newRect.left), 0);
+        if (newRect.bottom > monitorInfo.rcWork.bottom)
+            OffsetRect(&newRect, 0, max(monitorInfo.rcWork.bottom - newRect.bottom, monitorInfo.rcWork.top - newRect.top));
+    }
+
+    SummaryRestoreRect = windowRect;
+    SectionGrownRect = newRect;
+    SectionAutoGrown = TRUE;
+
+    SetWindowPos(
+        PhSipWindow,
+        NULL,
+        newRect.left,
+        newRect.top,
+        newRect.right - newRect.left,
+        newRect.bottom - newRect.top,
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+        );
+}
+
+static VOID PhSipUndoSectionViewSize(
+    VOID
+    )
+{
+    RECT windowRect;
+
+    if (!SectionAutoGrown)
+        return;
+
+    SectionAutoGrown = FALSE;
+
+    if (IsZoomed(PhSipWindow) || IsIconic(PhSipWindow))
+        return;
+    if (!GetWindowRect(PhSipWindow, &windowRect))
+        return;
+
+    // Keep the size if the user resized the window while in section view.
+    if (!EqualRect(&windowRect, &SectionGrownRect))
+        return;
+
+    SetWindowPos(
+        PhSipWindow,
+        NULL,
+        SummaryRestoreRect.left,
+        SummaryRestoreRect.top,
+        SummaryRestoreRect.right - SummaryRestoreRect.left,
+        SummaryRestoreRect.bottom - SummaryRestoreRect.top,
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+        );
+}
+
+// Compact mode: a borderless, always-on-top window showing only the summary graphs.
+// Drag anywhere to move, drag the edges to resize, double-click to return to normal.
+
+#define PH_SIP_CAPTION_STYLES (WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)
+
+static VOID PhSipSetCompactMode(
+    _In_ BOOLEAN Enable
+    )
+{
+    if (CompactMode == Enable)
+        return;
+
+    if (Enable)
+    {
+        // Leave F11 full screen, maximized and section view first.
+        if (!FlagOn(PhGetWindowStyle(PhSipWindow), WS_THICKFRAME))
+            PhSipOnCommand(NULL, IDC_MAXSCREEN, 0);
+        if (IsZoomed(PhSipWindow) || IsIconic(PhSipWindow))
+            ShowWindow(PhSipWindow, SW_RESTORE);
+
+        PhSipRestoreSummaryView();
+        PhSaveWindowPlacementToSetting(SETTING_SYSINFO_WINDOW_POSITION, SETTING_SYSINFO_WINDOW_SIZE, PhSipWindow);
+
+        CompactMode = TRUE;
+        CompactLastClickTick = 0;
+        PhSetWindowStyle(PhSipWindow, PH_SIP_CAPTION_STYLES, 0);
+        SetWindowPos(PhSipWindow, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+
+        if (!PhLoadWindowPlacementFromSetting(SETTING_SYSINFO_COMPACT_WINDOW_POSITION, SETTING_SYSINFO_COMPACT_WINDOW_SIZE, PhSipWindow))
+        {
+            RECT windowRect;
+            LONG width = max(PhScaleToDisplay(280, CurrentParameters.WindowDpi), SummaryMinimumClientSize.cx);
+            LONG height = CurrentParameters.WindowPadding * 2;
+
+            if (SectionList && SectionList->Count != 0)
+            {
+                height += (LONG)SectionList->Count * PhScaleToDisplay(52, CurrentParameters.WindowDpi);
+                height += (LONG)(SectionList->Count - 1) * CurrentParameters.GraphPadding;
+            }
+
+            height = max(height, SummaryMinimumClientSize.cy);
+
+            if (GetWindowRect(PhSipWindow, &windowRect))
+            {
+                SetWindowPos(PhSipWindow, NULL, windowRect.left, windowRect.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            }
+        }
+    }
+    else
+    {
+        PhSaveWindowPlacementToSetting(SETTING_SYSINFO_COMPACT_WINDOW_POSITION, SETTING_SYSINFO_COMPACT_WINDOW_SIZE, PhSipWindow);
+
+        CompactMode = FALSE;
+        PhSetWindowStyle(PhSipWindow, PH_SIP_CAPTION_STYLES, PH_SIP_CAPTION_STYLES);
+        SetWindowPos(
+            PhSipWindow,
+            PhGetIntegerSetting(SETTING_MAIN_WINDOW_ALWAYS_ON_TOP) ? HWND_TOPMOST : HWND_NOTOPMOST,
+            0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED
+            );
+
+        if (PhValidWindowPlacementFromSetting(SETTING_SYSINFO_WINDOW_POSITION))
+            PhLoadWindowPlacementFromSetting(SETTING_SYSINFO_WINDOW_POSITION, SETTING_SYSINFO_WINDOW_SIZE, PhSipWindow);
+    }
+
+    PhSetIntegerSetting(SETTING_SYSINFO_COMPACT_MODE, Enable);
+
+    PhSipOnSize(PhSipWindow, 0, 0, 0);
+    InvalidateRect(PhSipWindow, NULL, TRUE);
+}
+
+// Called for a left click on a graph in compact mode: drag the window, or exit on double-click.
+static VOID PhSipCompactGraphClick(
+    VOID
+    )
+{
+    RECT beforeRect;
+    RECT afterRect;
+    POINT cursor;
+    ULONG tickCount;
+
+    if (!GetWindowRect(PhSipWindow, &beforeRect) || !GetCursorPos(&cursor))
+        return;
+
+    ReleaseCapture();
+    SendMessage(PhSipWindow, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(cursor.x, cursor.y));
+
+    if (!GetWindowRect(PhSipWindow, &afterRect) || !EqualRect(&beforeRect, &afterRect))
+    {
+        CompactLastClickTick = 0; // the window was dragged
+        return;
+    }
+
+    tickCount = GetTickCount();
+
+    if (CompactLastClickTick != 0 && tickCount - CompactLastClickTick <= GetDoubleClickTime())
+    {
+        CompactLastClickTick = 0;
+        PhSipSetCompactMode(FALSE);
+    }
+    else
+    {
+        CompactLastClickTick = tickCount;
+    }
+}
+
+static LRESULT PhSipCompactHitTest(
+    _In_ LONG ScreenX,
+    _In_ LONG ScreenY
+    )
+{
+    RECT windowRect;
+    LONG border = CurrentParameters.WindowPadding;
+    BOOLEAN left;
+    BOOLEAN right;
+    BOOLEAN top;
+    BOOLEAN bottom;
+
+    if (!GetWindowRect(PhSipWindow, &windowRect))
+        return HTCAPTION;
+
+    left = ScreenX < windowRect.left + border;
+    right = ScreenX >= windowRect.right - border;
+    top = ScreenY < windowRect.top + border;
+    bottom = ScreenY >= windowRect.bottom - border;
+
+    if (top && left) return HTTOPLEFT;
+    if (top && right) return HTTOPRIGHT;
+    if (bottom && left) return HTBOTTOMLEFT;
+    if (bottom && right) return HTBOTTOMRIGHT;
+    if (left) return HTLEFT;
+    if (right) return HTRIGHT;
+    if (top) return HTTOP;
+    if (bottom) return HTBOTTOM;
+
+    return HTCAPTION;
 }
 
 VOID PhSipOnInitDialog(
@@ -704,15 +1000,7 @@ VOID PhSipOnInitDialog(
     RestoreSummaryControlHot = FALSE;
 
     //PhGetClientRect(PhSipWindow, &clientRect);
-    MinimumSize.left = 0;
-    MinimumSize.top = 0;
-    MinimumSize.right = 430;
-    MinimumSize.bottom = 290;
-    MapDialogRect(PhSipWindow, &MinimumSize);
-
-    MinimumSize.right += CurrentParameters.PanelWidth;
-    MinimumSize.right += PhGetSystemMetrics(SM_CXFRAME, CurrentParameters.WindowDpi) * 2;
-    MinimumSize.bottom += PhGetSystemMetrics(SM_CYFRAME, CurrentParameters.WindowDpi) * 2;
+    PhSipUpdateMinimumSize();
 
     if (SectionList->Count != 0)
     {
@@ -742,7 +1030,12 @@ VOID PhSipOnInitDialog(
     else
         sectionName = PhaGetStringSetting(SETTING_SYSINFO_WINDOW_SECTION)->sr;
 
-    if (sectionName.Length != 0 && (section = PhSipFindSection(&sectionName)))
+    // "-sysinfo" without a section passes an empty name; only a real section name overrides compact mode.
+    if (!(InitialSectionName && InitialSectionName[0]) && PhGetIntegerSetting(SETTING_SYSINFO_COMPACT_MODE))
+    {
+        PhSipSetCompactMode(TRUE);
+    }
+    else if (sectionName.Length != 0 && (section = PhSipFindSection(&sectionName)))
     {
         PhSipEnterSectionView(section);
     }
@@ -769,8 +1062,20 @@ VOID PhSipOnDestroy(
     else
         PhSetStringSetting(SETTING_SYSINFO_WINDOW_SECTION, L"");
 
-    PhSaveWindowPlacementToSetting(SETTING_SYSINFO_WINDOW_POSITION, SETTING_SYSINFO_WINDOW_SIZE, PhSipWindow);
-    PhSipSaveWindowState();
+    if (CompactMode)
+    {
+        // The normal placement was saved when compact mode was entered.
+        PhSaveWindowPlacementToSetting(SETTING_SYSINFO_COMPACT_WINDOW_POSITION, SETTING_SYSINFO_COMPACT_WINDOW_SIZE, PhSipWindow);
+    }
+    else
+    {
+        PhSipUndoSectionViewSize(); // persist the user's (smaller) summary view size
+        PhSaveWindowPlacementToSetting(SETTING_SYSINFO_WINDOW_POSITION, SETTING_SYSINFO_WINDOW_SIZE, PhSipWindow);
+        PhSipSaveWindowState();
+    }
+
+    CompactMode = FALSE;
+    SectionAutoGrown = FALSE;
 
     PostQuitMessage(0);
 }
@@ -847,7 +1152,23 @@ VOID PhSipOnSizing(
     _In_ PRECT DragRectangle
     )
 {
-    PhResizingMinimumSize(DragRectangle, Edge, MinimumSize.right, MinimumSize.bottom);
+    LONG minimumWidth = MinimumSize.right;
+    LONG minimumHeight = MinimumSize.bottom;
+
+    if (CurrentView == SysInfoSummaryView)
+    {
+        RECT windowRect;
+        RECT clientRect;
+
+        if (GetWindowRect(PhSipWindow, &windowRect) && GetClientRect(PhSipWindow, &clientRect))
+        {
+            // Add the current non-client size (caption and frame, or nothing in compact mode).
+            minimumWidth = SummaryMinimumClientSize.cx + (windowRect.right - windowRect.left) - clientRect.right;
+            minimumHeight = SummaryMinimumClientSize.cy + (windowRect.bottom - windowRect.top) - clientRect.bottom;
+        }
+    }
+
+    PhResizingMinimumSize(DragRectangle, Edge, minimumWidth, minimumHeight);
 }
 
 VOID PhSipOnThemeChanged(
@@ -887,6 +1208,12 @@ VOID PhSipOnCommand(
         {
             static WINDOWPLACEMENT windowLayout = { sizeof(WINDOWPLACEMENT) };
             ULONG windowStyle = PhGetWindowStyle(PhSipWindow);
+
+            if (CompactMode)
+            {
+                PhSipSetCompactMode(FALSE);
+                break;
+            }
 
             if (FlagOn(windowStyle, WS_OVERLAPPEDWINDOW))
             {
@@ -1218,7 +1545,7 @@ VOID PhSipOnUserMessage(
 
             if (IsMinimized(PhSipWindow))
                 ShowWindow(PhSipWindow, SW_RESTORE);
-            else if (!IsWindowVisible(PhSipWindow) &&
+            else if (!IsWindowVisible(PhSipWindow) && !CompactMode &&
                 PhGetIntegerSetting(SETTING_SYSINFO_WINDOW_STATE) == SW_MAXIMIZE)
                 ShowWindow(PhSipWindow, SW_SHOWMAXIMIZED);
             else
@@ -2598,6 +2925,9 @@ VOID PhSipEnterSectionView(
     if (CurrentSection == NewSection)
         return;
 
+    if (CompactMode)
+        PhSipSetCompactMode(FALSE);
+
     fromSummaryView = CurrentView == SysInfoSummaryView;
     CurrentView = SysInfoSectionView;
     oldSection = CurrentSection;
@@ -2649,6 +2979,9 @@ VOID PhSipEnterSectionView(
 
     if (fromSummaryView && NewSection->DialogHandle)
         RedrawWindow(NewSection->DialogHandle, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+
+    if (fromSummaryView)
+        PhSipEnsureSectionViewSize();
 }
 
 VOID PhSipEnterSectionViewInner(
@@ -2714,6 +3047,7 @@ VOID PhSipRestoreSummaryView(
     ShowWindow(SeparatorControl, SW_HIDE);
 
     PhSipLayoutSummaryView();
+    PhSipUndoSectionViewSize();
 }
 
 VOID PhSipCreateSectionDialog(
@@ -2880,6 +3214,16 @@ LRESULT CALLBACK PhSipGraphHookWndProc(
             {
                 Graph_Draw(section->GraphHandle);
                 InvalidateRect(section->GraphHandle, NULL, FALSE);
+            }
+        }
+        break;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+        {
+            if (CompactMode)
+            {
+                PhSipCompactGraphClick();
+                return 0;
             }
         }
         break;
